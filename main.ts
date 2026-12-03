@@ -1,4 +1,4 @@
-// Grand Prix — 3-Circuit Racing — the entry program (Node 22, standard library only). It
+// Grand Prix — 5-Circuit Racing — the entry program (Node 22, standard library only). It
 // copies game/ and screenshots/ from beside this file to /output and writes
 // /output/dossier.json with the vendored make.fun library, exactly as the kit's starter does.
 //
