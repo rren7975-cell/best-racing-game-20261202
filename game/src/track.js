@@ -15,8 +15,8 @@ function catmullRom(p0, p1, p2, p3, t) {
   ];
 }
 
-function buildCentreLine() {
-  const pts = TRACK_POINTS;
+function buildCentreLine(points) {
+  const pts = points;
   const n = pts.length;
   const line = [];
   for (let i = 0; i < n; i += 1) {
@@ -31,8 +31,9 @@ function buildCentreLine() {
   return line;
 }
 
-export function createTrack() {
-  const line = buildCentreLine();
+/** Build a circuit from any closed list of control points (defaults to Ember Ridge). */
+export function createTrack(points = TRACK_POINTS) {
+  const line = buildCentreLine(points);
   const count = line.length;
   const cum = new Float64Array(count + 1);
   for (let i = 0; i < count; i += 1) {

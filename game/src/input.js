@@ -10,6 +10,7 @@ export const ACTION_HANDBRAKE = 16;
 export function createInput(canvas) {
   const keys = new Set();
   let actions = 0;
+  let numberKey = 0;
   let pointer = { x: 0, y: 0, down: false };
   let clicked = null;
 
@@ -22,6 +23,7 @@ export function createInput(canvas) {
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
     if (e.repeat) return;
     keys.add(k);
+    if (k >= '1' && k <= '9') numberKey = Number.parseInt(k, 10);
     if (k === ' ' || k === 'enter') actions |= ACTION_CONFIRM;
     if (k === 'p' || k === 'escape') actions |= ACTION_PAUSE;
     if (k === 'm') actions |= ACTION_MUTE;
@@ -56,6 +58,13 @@ export function createInput(canvas) {
     return c;
   }
 
+  /** The last number key (1–9) pressed since the last read, or 0. */
+  function takeNumber() {
+    const n = numberKey;
+    numberKey = 0;
+    return n;
+  }
+
   /** -1 left, 0, 1 right from keys; pointer steering overrides when the button is held. */
   function steer() {
     if (pointer.down) {
@@ -83,5 +92,5 @@ export function createInput(canvas) {
     return f;
   }
 
-  return { takeActions, takeClick, steer, throttle, flags, pointer: () => pointer };
+  return { takeActions, takeClick, takeNumber, steer, throttle, flags, pointer: () => pointer };
 }

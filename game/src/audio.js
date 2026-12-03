@@ -129,6 +129,23 @@ export function createAudio() {
       blip(660, 0.1, 'sine', 0.14);
       blip(990, 0.14, 'sine', 0.14, 0.09);
     },
+    /** A soft wind swell when the player tucks into a slipstream. */
+    slipstream() {
+      if (!ctx || muted) return;
+      const t = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(300, t);
+      osc.frequency.exponentialRampToValueAtTime(720, t + 0.35);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.09, t + 0.15);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.45);
+    },
     bump() {
       blip(120, 0.12, 'square', 0.12);
     },

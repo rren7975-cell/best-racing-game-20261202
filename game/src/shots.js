@@ -1,7 +1,8 @@
 // The screenshot scenes behind ?shot=start|race|drift|finish. Each one plays the real rules
 // forward from a fresh race for a fixed time, steered by a pure-pursuit autopilot (the same
 // steering the AI uses), so every frame is what a real game looks like and the same seed
-// always gives the same frame.
+// always gives the same frame. Add &seed=N for a fixed race, &track=0|1|2 to stage another
+// circuit, &car=0..5 to stage another car (main.js reads those two).
 import { STEP } from './config.js';
 import { angleDiff } from './physics.js';
 import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';

@@ -1,13 +1,43 @@
 // Drawing only: the world state in, pixels out. A camera follows the player, the track is
 // painted from its centre line (grass, kerbs, asphalt, start line), cars are drawn as distinct
 // silhouettes, and the HUD keeps lap, position, speed and the minimap off the road.
-import { FIELD, LAPS, PALETTE } from './config.js';
+import { CARS, FIELD, LAPS, PALETTE, TRACKS, UNITS_PER_KM } from './config.js';
+import { createTrack } from './track.js';
 import { formatMs } from './race.js';
+
+/** Each circuit's length in km, measured from its own centre line (computed once). */
+const TRACK_KM = new Map();
+function trackKm(id) {
+  if (!TRACK_KM.has(id)) {
+    const def = TRACKS.find((t) => t.id === id);
+    TRACK_KM.set(id, (createTrack(def.points).length / UNITS_PER_KM).toFixed(2));
+  }
+  return TRACK_KM.get(id);
+}
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
 export const SCREEN_PAUSED = 'paused';
 export const SCREEN_OVER = 'over';
+
+/**
+ * Title-screen click zones in FIELD coordinates (1280x720) — the single source of
+ * truth for both the title drawing below and main.js mouse clicks.
+ * Circuits on the top row, six car cards in the middle, START beneath them.
+ */
+export function titleZones() {
+  const circuits = TRACKS.map((t, i) => ({
+    x: 165 + i * 320, y: 196, w: 300, h: 104, index: i, track: t,
+  }));
+  const cars = CARS.map((c, i) => ({
+    x: 165 + i * 160, y: 330, w: 150, h: 118, index: i, car: c,
+  }));
+  return {
+    circuits,
+    cars,
+    start: { x: FIELD.width / 2 - 110, y: 478, w: 220, h: 52 },
+  };
+}
 
 const CAMERA_SCALE = 0.85;
 const fonts = new Map();
@@ -74,17 +104,21 @@ export function createRenderer(canvas) {
 
   function drawTrack(race) {
     const track = race.track;
+    const def = race.trackDef || {};
+    const grass = def.grass || PALETTE.grass;
+    const grassDark = def.grassDark || PALETTE.grassDark;
+    const sand = def.sand || PALETTE.sand;
     // Grass with a mown checker of darker patches.
-    ctx.fillStyle = PALETTE.grass;
+    ctx.fillStyle = grass;
     ctx.fillRect(-200, -200, 3000, 2200);
-    ctx.fillStyle = PALETTE.grassDark;
+    ctx.fillStyle = grassDark;
     for (let gx = 0; gx < 13; gx += 1) {
       for (let gy = 0; gy < 9; gy += 1) {
         if ((gx + gy) % 2 === 0) ctx.fillRect(gx * 200, gy * 200, 200, 200);
       }
     }
     // A sandy run-off ring around the circuit.
-    strokeCentreLine(track, 158, PALETTE.sand);
+    strokeCentreLine(track, 158, sand);
     // Kerbs: red/white dashes along both edges.
     const line = track.line;
     for (let i = 0; i < line.length; i += 6) {
@@ -240,6 +274,36 @@ export function createRenderer(canvas) {
     ctx.restore();
   }
 
+  /** The best-lap ghost: the player's own quickest lap, replayed translucent. */
+  function drawGhost(ghost, spec) {
+    if (!ghost) return;
+    ctx.save();
+    ctx.globalAlpha = 0.38;
+    ctx.translate(ghost.x, ghost.y);
+    ctx.rotate(ghost.angle);
+    ctx.fillStyle = spec.colour;
+    ctx.beginPath();
+    ctx.moveTo(24, 0);
+    ctx.lineTo(14, -12);
+    ctx.lineTo(-16, -12);
+    ctx.lineTo(-22, -6);
+    ctx.lineTo(-22, 6);
+    ctx.lineTo(-16, 12);
+    ctx.lineTo(14, 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.gold;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+    ctx.globalAlpha = 0.8;
+    ctx.font = font(12, true);
+    ctx.fillStyle = PALETTE.gold;
+    ctx.textAlign = 'center';
+    ctx.fillText('GHOST', ghost.x, ghost.y - 34);
+    ctx.globalAlpha = 1;
+  }
+
   function drawMinimap(race, x, y, w, h) {
     const track = race.track;
     ctx.save();
@@ -295,6 +359,22 @@ export function createRenderer(canvas) {
     const suffix = pos === 1 ? 'st' : pos === 2 ? 'nd' : pos === 3 ? 'rd' : 'th';
     text(`P${pos}`, FIELD.width / 2 - 18, 54, 32, pos === 1 ? PALETTE.gold : PALETTE.text, 'center', true);
     text(`${pos}${suffix} / 6`, FIELD.width / 2 + 34, 52, 15, PALETTE.muted, 'left');
+    // Slipstream: drafting behind a rival reads at a glance.
+    if (player.drafting) {
+      text('≫ SLIPSTREAM +10% ≪', FIELD.width / 2, 108, 18, PALETTE.boost, 'center', true);
+    }
+    // Live timing tower: every car, its gap to the leader, under the lap panel.
+    ctx.fillStyle = 'rgba(12,18,24,0.72)';
+    roundRect(18, 88, 216, 26 + race.tower.length * 21, 10);
+    ctx.fill();
+    text('TIMING', 30, 108, 13, PALETTE.muted, 'left', true);
+    text('GAP', 216, 108, 13, PALETTE.muted, 'right', true);
+    race.tower.forEach((row, i) => {
+      const y = 128 + i * 21;
+      const isPlayer = row.name === player.spec.name;
+      text(`${row.pos}. ${row.name}`, 30, y, 14, isPlayer ? PALETTE.gold : PALETTE.text, 'left', isPlayer);
+      text(row.gapText, 216, y, 14, row.pos === 1 ? PALETTE.gold : PALETTE.muted, 'right');
+    });
     // Speed — big, top right, with a bar.
     const kmh = Math.round(player.speed * 0.55);
     ctx.fillStyle = 'rgba(12,18,24,0.72)';
@@ -307,27 +387,37 @@ export function createRenderer(canvas) {
     ctx.fillRect(FIELD.width - 202, 64, barW, 6);
     ctx.fillStyle = player.boostTimer > 0 ? PALETTE.boost : PALETTE.accent;
     ctx.fillRect(FIELD.width - 202, 64, barW * Math.min(1, player.speed / 480), 6);
-    // Nitro pips + lap times, bottom right.
+    // Nitro pips + lap times + sector splits, bottom right.
     ctx.fillStyle = 'rgba(12,18,24,0.72)';
-    roundRect(FIELD.width - 268, FIELD.height - 118, 250, 100, 10);
+    roundRect(FIELD.width - 288, FIELD.height - 148, 270, 130, 10);
     ctx.fill();
-    text('NITRO', FIELD.width - 252, FIELD.height - 88, 14, PALETTE.muted, 'left', true);
+    text('NITRO', FIELD.width - 272, FIELD.height - 118, 14, PALETTE.muted, 'left', true);
     for (let i = 0; i < 3; i += 1) {
       ctx.fillStyle = i < player.nitro ? PALETTE.nitro : '#3a454f';
       ctx.beginPath();
-      ctx.arc(FIELD.width - 210 + i * 26, FIELD.height - 92, 8, 0, Math.PI * 2);
+      ctx.arc(FIELD.width - 246 + i * 26, FIELD.height - 122, 8, 0, Math.PI * 2);
       ctx.fill();
     }
-    text('SPACE = boost', FIELD.width - 150, FIELD.height - 88, 13, PALETTE.muted, 'left');
-    text(`LAP ${formatMs(race.elapsedMs - player.lapStartMs)}`, FIELD.width - 252, FIELD.height - 60, 15, PALETTE.text, 'left');
-    text(`LAST ${formatMs(player.lastLapMs)}`, FIELD.width - 252, FIELD.height - 38, 15, PALETTE.muted, 'left');
-    text(`BEST ${formatMs(player.bestLapMs || bestEverMs)}`, FIELD.width - 134, FIELD.height - 38, 15, PALETTE.gold, 'left');
+    text('SPACE = boost', FIELD.width - 158, FIELD.height - 118, 13, PALETTE.muted, 'left');
+    text(`LAP ${formatMs(race.elapsedMs - player.lapStartMs)}`, FIELD.width - 272, FIELD.height - 90, 15, PALETTE.text, 'left');
+    text(`LAST ${formatMs(player.lastLapMs)}`, FIELD.width - 272, FIELD.height - 68, 15, PALETTE.muted, 'left');
+    text(`BEST ${formatMs(player.bestLapMs || bestEverMs)}`, FIELD.width - 154, FIELD.height - 68, 15, PALETTE.gold, 'left');
+    const sectorText = [0, 1, 2].map((s) => {
+      const v = player.sectorTimes[s];
+      return `S${s + 1} ${v > 0 ? (v / 1000).toFixed(2) : '--'}`;
+    }).join('   ');
+    text(sectorText, FIELD.width - 272, FIELD.height - 44, 14, PALETTE.muted, 'left');
+    const bestSectors = [0, 1, 2].map((s) => {
+      const v = player.sectorBest[s];
+      return `S${s + 1} ${v > 0 ? (v / 1000).toFixed(2) : '--'}`;
+    }).join('   ');
+    text(`BEST ${bestSectors}`, FIELD.width - 272, FIELD.height - 26, 13, PALETTE.gold, 'left');
     if (player.offTrack) {
       text('OFF TRACK — SLOW!', FIELD.width / 2, FIELD.height - 150, 22, '#ffb454', 'center', true);
     }
     // Minimap, bottom left.
     drawMinimap(race, 26, FIELD.height - 158, 190, 132);
-    text('EMBER RIDGE', 26, FIELD.height - 168, 13, PALETTE.muted, 'left', true);
+    text((race.trackDef ? race.trackDef.name : 'EMBER RIDGE').toUpperCase(), 26, FIELD.height - 176, 13, PALETTE.muted, 'left', true);
     // Countdown lights: they build up — one lit at 3, two at 2, all three at 1.
     if (race.phase === 'countdown') {
       const n = Math.ceil(race.countdownMs / 1000);
@@ -346,7 +436,7 @@ export function createRenderer(canvas) {
     }
   }
 
-  function drawTitle(race, carIndex, bestEverMs) {
+  function drawTitle(race, carIndex, bestEverMs, trackIndex) {
     // The track lives in world coordinates (2600x1800): fit the whole circuit behind the panel.
     const worldScale = Math.min(FIELD.width / 2600, FIELD.height / 1800);
     ctx.save();
@@ -356,38 +446,71 @@ export function createRenderer(canvas) {
     drawTrack(race);
     race.cars.forEach((car, i) => drawCar(car, i === 0));
     ctx.restore();
-    // Panel and picker in FIELD coordinates (1280x720).
+    // Panel and pickers in FIELD coordinates (1280x720).
     ctx.setTransform(view.scale, 0, 0, view.scale, (canvas.width - FIELD.width * view.scale) / 2, (canvas.height - FIELD.height * view.scale) / 2);
     ctx.fillStyle = 'rgba(8,12,16,0.55)';
     ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    panel(FIELD.width / 2 - 330, 92, 660, 470);
-    text('EMBER RIDGE', FIELD.width / 2, 168, 56, PALETTE.gold, 'center', true);
-    text('GRAND PRIX', FIELD.width / 2, 212, 30, PALETTE.text, 'center', true);
-    text('3 laps · 6 cars · sunset circuit — brake late, boost the straights', FIELD.width / 2, 248, 17, PALETTE.muted, 'center');
-    // Car picker.
-    const cards = [
-      { x: FIELD.width / 2 - 300, w: 190 },
-      { x: FIELD.width / 2 - 95, w: 190 },
-      { x: FIELD.width / 2 + 110, w: 190 },
-    ];
-    const defs = [
-      { name: 'Comet GT', colour: '#e5484d', blurb: 'Balanced all-rounder' },
-      { name: 'Falcon S', colour: '#3e7bfa', blurb: 'Top speed, late braking' },
-      { name: 'Badger R', colour: '#46a758', blurb: 'Grips hard, launches fast' },
-    ];
-    for (let i = 0; i < 3; i += 1) {
-      const c = cards[i];
-      const selected = i === carIndex;
+    panel(140, 60, 1000, 600);
+    text('GRAND PRIX', FIELD.width / 2, 124, 52, PALETTE.gold, 'center', true);
+    text('3 circuits · 6 cars · slipstream, ghost & live timing', FIELD.width / 2, 156, 16, PALETTE.muted, 'center');
+    if (bestEverMs > 0) text(`Best race here: ${formatMs(bestEverMs)}`, FIELD.width / 2, 180, 14, PALETTE.gold, 'center', true);
+    const zones = titleZones();
+    // Circuit picker: each card shows the circuit's own shape, name and length.
+    text('PICK A CIRCUIT', 165, 190, 13, PALETTE.muted, 'left', true);
+    for (const z of zones.circuits) {
+      const t = z.track;
+      const selected = z.index === trackIndex;
       ctx.fillStyle = selected ? 'rgba(255,197,61,0.16)' : 'rgba(255,255,255,0.05)';
-      roundRect(c.x, 278, c.w, 128, 10);
+      roundRect(z.x, z.y, z.w, z.h, 10);
+      ctx.fill();
+      ctx.strokeStyle = selected ? PALETTE.gold : '#3d4a55';
+      ctx.lineWidth = selected ? 3 : 1.5;
+      ctx.stroke();
+      // Mini circuit shape.
+      const pts = t.points;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const [px, py] of pts) {
+        minX = Math.min(minX, px);
+        minY = Math.min(minY, py);
+        maxX = Math.max(maxX, px);
+        maxY = Math.max(maxY, py);
+      }
+      const s = Math.min(76 / (maxX - minX), 76 / (maxY - minY));
+      ctx.strokeStyle = selected ? PALETTE.gold : '#c8d2da';
+      ctx.lineWidth = 3;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      pts.forEach(([px, py], i) => {
+        const mx = z.x + 14 + (px - minX) * s;
+        const my = z.y + 14 + (py - minY) * s;
+        if (i === 0) ctx.moveTo(mx, my);
+        else ctx.lineTo(mx, my);
+      });
+      ctx.closePath();
+      ctx.stroke();
+      text(t.name, z.x + 104, z.y + 34, 20, PALETTE.text, 'left', true);
+      text(t.tag, z.x + 104, z.y + 56, 12, PALETTE.muted, 'left');
+      text(`${trackKm(t.id)} km · 3 laps`, z.x + 104, z.y + 78, 13, PALETTE.gold, 'left');
+      if (selected) text('★ SELECTED', z.x + 104, z.y + 96, 11, PALETTE.gold, 'left', true);
+    }
+    // Car picker: six handling-distinct cars.
+    text('PICK A CAR', 165, 324, 13, PALETTE.muted, 'left', true);
+    for (const z of zones.cars) {
+      const c = z.car;
+      const selected = z.index === carIndex;
+      ctx.fillStyle = selected ? 'rgba(255,197,61,0.16)' : 'rgba(255,255,255,0.05)';
+      roundRect(z.x, z.y, z.w, z.h, 10);
       ctx.fill();
       ctx.strokeStyle = selected ? PALETTE.gold : '#3d4a55';
       ctx.lineWidth = selected ? 3 : 1.5;
       ctx.stroke();
       // Mini car drawing.
       ctx.save();
-      ctx.translate(c.x + c.w / 2, 318);
-      ctx.fillStyle = defs[i].colour;
+      ctx.translate(z.x + z.w / 2, z.y + 32);
+      ctx.fillStyle = c.colour;
       ctx.beginPath();
       ctx.moveTo(30, 0);
       ctx.lineTo(16, -13);
@@ -402,18 +525,19 @@ export function createRenderer(canvas) {
       ctx.ellipse(0, 0, 10, 7, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
-      text(defs[i].name, c.x + c.w / 2, 352, 19, PALETTE.text, 'center', true);
-      text(defs[i].blurb, c.x + c.w / 2, 374, 13, PALETTE.muted, 'center');
-      if (selected) text('★ SELECTED', c.x + c.w / 2, 396, 12, PALETTE.gold, 'center', true);
+      text(c.name, z.x + z.w / 2, z.y + 62, 17, PALETTE.text, 'center', true);
+      text(c.blurb, z.x + z.w / 2, z.y + 82, 11, PALETTE.muted, 'center');
+      text(`${Math.round(c.topSpeed * 0.55)} km/h · grip ${c.grip.toFixed(1)}`, z.x + z.w / 2, z.y + 98, 11, PALETTE.muted, 'center');
+      if (selected) text('★ SELECTED', z.x + z.w / 2, z.y + 112, 11, PALETTE.gold, 'center', true);
     }
-    text('Click a car, then press SPACE or click START', FIELD.width / 2, 436, 16, PALETTE.muted, 'center');
     // START button.
     ctx.fillStyle = PALETTE.accent;
-    roundRect(FIELD.width / 2 - 110, 462, 220, 52, 10);
+    roundRect(zones.start.x, zones.start.y, zones.start.w, zones.start.h, 10);
     ctx.fill();
-    text('START RACE', FIELD.width / 2, 497, 24, '#1a1206', 'center', true);
-    text('Arrows / WASD drive · Space nitro · Shift drift · P pause · M mute', FIELD.width / 2, 540, 14, PALETTE.muted, 'center');
-    if (bestEverMs > 0) text(`Best race: ${formatMs(bestEverMs)}`, FIELD.width / 2, 116, 16, PALETTE.gold, 'center', true);
+    text('START RACE', FIELD.width / 2, zones.start.y + 35, 24, '#1a1206', 'center', true);
+    text('Click a circuit and a car, then press SPACE or click START  ·  1/2/3 picks a circuit', FIELD.width / 2, 556, 14, PALETTE.muted, 'center');
+    text('Arrows / WASD drive · Space nitro · Shift drift · P pause · M mute', FIELD.width / 2, 580, 14, PALETTE.muted, 'center');
+    text('Draft behind rivals for a slipstream boost — chase your best-lap ghost from lap 2', FIELD.width / 2, 604, 14, PALETTE.muted, 'center');
   }
 
   function drawResults(race, bestEverMs) {
@@ -423,8 +547,10 @@ export function createRenderer(canvas) {
     panel(FIELD.width / 2 - 300, 150, 600, 380);
     const medal = r.position === 1 ? '🏆' : r.position <= 3 ? '🥉' : '';
     text(`${medal} P${r.position} — RACE COMPLETE`, FIELD.width / 2, 222, 34, r.position === 1 ? PALETTE.gold : PALETTE.text, 'center', true);
-    text(`Total time  ${formatMs(r.totalMs)}`, FIELD.width / 2, 282, 24, PALETTE.text, 'center');
-    text(`Best lap  ${formatMs(r.bestLapMs)}`, FIELD.width / 2, 322, 22, PALETTE.muted, 'center');
+    text(`${race.trackDef ? race.trackDef.name : ''} · Total time  ${formatMs(r.totalMs)}`, FIELD.width / 2, 256, 20, PALETTE.muted, 'center');
+    text(`Best lap  ${formatMs(r.bestLapMs)}`, FIELD.width / 2, 292, 22, PALETTE.muted, 'center');
+    const sectors = r.sectorBest.map((v, s) => `S${s + 1} ${v > 0 ? (v / 1000).toFixed(2) : '--'}`).join('   ');
+    text(`Best sectors  ${sectors}`, FIELD.width / 2, 322, 18, PALETTE.gold, 'center');
     if (r.isBestEver) text('★ NEW BEST RACE TIME ★', FIELD.width / 2, 362, 20, PALETTE.gold, 'center', true);
     else text(`Best ever  ${formatMs(bestEverMs)}`, FIELD.width / 2, 362, 18, PALETTE.muted, 'center');
     text('Press SPACE or click to race again', FIELD.width / 2, 420, 18, PALETTE.accent, 'center');
@@ -437,16 +563,16 @@ export function createRenderer(canvas) {
   }
 
   /** Paint one frame. `screen` is title/play/paused/over; `carIndex` the picked car. */
-  function draw(race, screen, carIndex, bestEverMs) {
+  function draw(race, screen, carIndex, bestEverMs, trackIndex) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = PALETTE.backdrop;
+    ctx.fillStyle = (race.trackDef && race.trackDef.backdrop) || PALETTE.backdrop;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     const scale = view.scale * CAMERA_SCALE;
     const vw = canvas.width / scale;
     const vh = canvas.height / scale;
     if (screen === SCREEN_TITLE) {
       ctx.setTransform(scale, 0, 0, scale, (canvas.width - FIELD.width * scale) / 2, (canvas.height - FIELD.height * scale) / 2);
-      drawTitle(race, carIndex, bestEverMs);
+      drawTitle(race, carIndex, bestEverMs, trackIndex);
       return;
     }
     // Camera: ease toward the player, look ahead along velocity.
@@ -464,6 +590,8 @@ export function createRenderer(canvas) {
     const cy = Math.max(vh / 2 - 100, Math.min(1800 - vh / 2 + 100, camY));
     ctx.setTransform(scale, 0, 0, scale, canvas.width / 2 - cx * scale, canvas.height / 2 - cy * scale);
     drawTrack(race);
+    // Best-lap ghost first, under the field.
+    drawGhost(race.ghost, race.player.spec);
     // Draw cars far-to-near by position so the leader sits on top.
     const order = race.cars.map((car, i) => ({ car, i })).sort((a, b) => race.positions[b.i] - race.positions[a.i]);
     for (const { car, i } of order) drawCar(car, i === 0);

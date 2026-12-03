@@ -1,11 +1,16 @@
 // The race itself: cars, laps, timing, positions, boost pads, nitro pickups, particles and
-// skid marks. No drawing and no browser in here — render.js paints this state.
-import { BOOST_SPOTS, CARS, LAPS, PICKUP_SPOTS, RIVALS, TRACK_HALF_WIDTH } from './config.js';
+// skid marks — plus slipstream drafting, a best-lap ghost car, sector splits and a live
+// timing tower. No drawing and no browser in here — render.js paints this state.
+import { BOOST_SPOTS, CARS, LAPS, PICKUP_SPOTS, RIVALS, TRACKS, TRACK_HALF_WIDTH } from './config.js';
 import { createTrack } from './track.js';
 import { createAiDriver } from './ai.js';
 import { createCar, stepCar } from './physics.js';
 
 export const COUNTDOWN_MS = 3000;
+/** Slipstream window: a car 30–120 units behind another, near its centre line, drafts. */
+const DRAFT_MIN = 30;
+const DRAFT_MAX = 120;
+const DRAFT_LATERAL = 26;
 
 export function formatMs(ms) {
   if (ms <= 0) return '--:--.---';
@@ -16,8 +21,9 @@ export function formatMs(ms) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(r).padStart(3, '0')}`;
 }
 
-export function createRace(random, carIndex) {
-  const track = createTrack();
+export function createRace(random, carIndex, trackId = 0) {
+  const trackDef = TRACKS[((trackId % TRACKS.length) + TRACKS.length) % TRACKS.length];
+  const track = createTrack(trackDef.points);
   const start = track.pointAt(0);
   const cars = [];
   const drivers = [];
@@ -59,23 +65,31 @@ export function createRace(random, carIndex) {
   const particles = [];
   const skids = [];
   const state = {
-    track, cars, drivers, boosts, pickups, particles, skids,
+    track, trackDef, cars, drivers, boosts, pickups, particles, skids,
     elapsedMs: 0,
     countdownMs: COUNTDOWN_MS,
     phase: 'countdown',
     player: cars[0],
     positions: [1, 2, 3, 4, 5, 6],
+    tower: [],
     raceOver: false,
     results: null,
     message: '',
     messageMs: 0,
     bestEverMs: 0,
+    // Best-lap ghost: samples of the player's quickest lap, keyed by lap progress.
+    ghostTrail: [],
+    ghost: null,
+    ghostSamples: [],
+    draftSteps: 0,
+    stepCount: 0,
   };
   for (const car of cars) {
     const near = track.nearest(car.x, car.y, 0);
     car.trackIndex = near.index;
     car.progress = track.progressAt(near.index);
     car.lapStartMs = 0;
+    car.sectorStartMs = 0;
   }
 
   function totalProgress(car) {
@@ -89,6 +103,19 @@ export function createRace(random, carIndex) {
     state.positions = new Array(cars.length);
     order.forEach((entry, rank) => {
       state.positions[entry.i] = rank + 1;
+    });
+    // Live timing tower: position, name and gap to the leader.
+    const lapMs = state.player.bestLapMs > 0 ? state.player.bestLapMs : 85000;
+    const leader = cars[order[0].i];
+    const leaderP = order[0].p;
+    state.tower = order.map((entry) => {
+      const car = cars[entry.i];
+      let gapText;
+      if (entry.i === order[0].i) gapText = 'LEADER';
+      else if (car.finished && leader.finished) gapText = formatMs(car.finishMs - leader.finishMs);
+      else if (leader.finished) gapText = `+${(((LAPS - entry.p) * lapMs) / 1000).toFixed(2)}`;
+      else gapText = `+${(((leaderP - entry.p) * lapMs) / 1000).toFixed(3)}`;
+      return { name: car.spec.name, pos: state.positions[entry.i], gapText, finished: car.finished };
     });
   }
 
@@ -119,12 +146,72 @@ export function createRace(random, carIndex) {
     }
   }
 
+  /**
+   * Slipstream: a car tucked in behind another — ahead of it, close, near its centre
+   * line — drafts and gains top speed (physics.js reads car.draftTimer).
+   */
+  function updateDraft(car) {
+    for (const other of cars) {
+      if (other === car || other.finished) continue;
+      const dx = other.x - car.x;
+      const dy = other.y - car.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < DRAFT_MIN || dist > DRAFT_MAX) continue;
+      const ahead = (dx * Math.cos(car.angle) + dy * Math.sin(car.angle)) / dist;
+      const lateral = Math.abs(-dx * Math.sin(car.angle) + dy * Math.cos(car.angle));
+      if (ahead > 0.86 && lateral < DRAFT_LATERAL) {
+        const wasDrafting = car.draftTimer > 0;
+        car.draftTimer = 0.15;
+        if (car === state.player) {
+          state.draftSteps += 1;
+          if (!wasDrafting) state.audioDraft = true;
+        }
+        return;
+      }
+    }
+  }
+
+  /** Where the ghost car sits at this lap progress, or null when there is no best lap yet. */
+  function ghostAt(progress) {
+    const trail = state.ghostTrail;
+    if (trail.length < 2) return null;
+    let lo = 0;
+    let hi = trail.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (trail[mid].p < progress) lo = mid + 1;
+      else hi = mid;
+    }
+    const b = trail[Math.min(lo, trail.length - 1)];
+    const a = trail[Math.max(0, lo - 1)];
+    const span = Math.max(1e-6, b.p - a.p);
+    const t = Math.max(0, Math.min(1, (progress - a.p) / span));
+    return {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      angle: a.angle + (b.angle - a.angle) * t,
+    };
+  }
+
   /** Lap bookkeeping: the start line only counts after the mid-lap checkpoint was passed. */
   function lapCheck(car, nowMs) {
     const prev = car.progress;
     const near = track.nearest(car.x, car.y, car.trackIndex);
     car.trackIndex = near.index;
     car.progress = track.progressAt(near.index);
+    // Sector splits for the player: S1 ends at 1/3 of a lap, S2 at 2/3.
+    if (car === state.player && !car.finished) {
+      for (let s = 0; s < 2; s += 1) {
+        const mark = (s + 1) / 3;
+        if (car.sectorIndex === s && prev < mark && car.progress >= mark) {
+          const t = nowMs - car.sectorStartMs;
+          car.sectorTimes[s] = t;
+          if (car.sectorBest[s] === 0 || t < car.sectorBest[s]) car.sectorBest[s] = t;
+          car.sectorIndex = s + 1;
+          car.sectorStartMs = nowMs;
+        }
+      }
+    }
     if (prev < 0.5 && car.progress >= 0.5) car.checkpoint = true;
     if (prev > 0.9 && car.progress < 0.1 && car.checkpoint) {
       car.checkpoint = false;
@@ -133,6 +220,21 @@ export function createRace(random, carIndex) {
       car.lastLapMs = lapMs;
       if (car.bestLapMs === 0 || lapMs < car.bestLapMs) car.bestLapMs = lapMs;
       car.lapStartMs = nowMs;
+      if (car === state.player) {
+        // The lap just finished becomes the ghost if it was the player's best.
+        if (lapMs === car.bestLapMs && state.ghostSamples.length > 10) {
+          state.ghostTrail = state.ghostSamples.slice();
+        }
+        // Third sector: from the 2/3 mark to the line.
+        const s3 = nowMs - car.sectorStartMs;
+        car.sectorTimes[2] = s3;
+        if (car.sectorBest[2] === 0 || s3 < car.sectorBest[2]) car.sectorBest[2] = s3;
+        car.sectorIndex = 0;
+        car.sectorStartMs = nowMs;
+        // sectorTimes keeps the lap just finished on the HUD until each split is
+        // beaten again next lap; sectorBest is the record to chase.
+        state.ghostSamples = [];
+      }
       if (car.lap > LAPS) {
         car.finished = true;
         car.finishMs = nowMs;
@@ -149,6 +251,7 @@ export function createRace(random, carIndex) {
       player.boostTimer = 1.1;
       state.audioBoost = true;
     }
+    updateDraft(player);
     const near = track.nearest(player.x, player.y, player.trackIndex);
     stepCar(player, drive, near, dt);
     carExhaust(player, drive);
@@ -187,6 +290,7 @@ export function createRace(random, carIndex) {
     for (let i = 1; i < cars.length; i += 1) {
       const car = cars[i];
       if (car.finished) continue;
+      updateDraft(car);
       const drive = drivers[i - 1].drive(car, state.player, track, dt);
       const near = track.nearest(car.x, car.y, car.trackIndex);
       stepCar(car, drive, near, dt);
@@ -203,15 +307,25 @@ export function createRace(random, carIndex) {
       if (state.countdownMs <= 0) {
         state.phase = 'racing';
         state.countdownMs = 0;
-        for (const car of cars) car.lapStartMs = 0;
+        for (const car of cars) {
+          car.lapStartMs = 0;
+          car.sectorStartMs = 0;
+        }
         state.audioGo = true;
       }
       return;
     }
     if (state.phase !== 'racing') return;
     state.elapsedMs += dt * 1000;
+    state.stepCount += 1;
     stepPlayer(drive, dt);
     stepAi(dt);
+    // Record the player's line for the ghost (every 3rd step is plenty).
+    const player = state.player;
+    if (!player.finished && state.stepCount % 3 === 0) {
+      state.ghostSamples.push({ p: player.progress, x: player.x, y: player.y, angle: player.angle });
+    }
+    state.ghost = player.lap >= 2 && !player.finished ? ghostAt(player.progress) : null;
     for (let i = particles.length - 1; i >= 0; i -= 1) {
       const p = particles[i];
       p.life -= dt;
@@ -233,6 +347,7 @@ export function createRace(random, carIndex) {
         position: pos,
         totalMs: total,
         bestLapMs: state.player.bestLapMs,
+        sectorBest: state.player.sectorBest.slice(),
         isBestEver: state.bestEverMs === 0 || total < state.bestEverMs,
       };
       if (state.results.isBestEver) state.bestEverMs = total;

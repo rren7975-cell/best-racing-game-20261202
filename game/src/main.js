@@ -3,12 +3,12 @@
 //
 // ?seed=N fixes the race. ?shot=start|race|drift|finish (with &seed=N) stages that scene
 // instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, CAR_KEY, CARS, STEP } from './config.js';
+import { BEST_KEY, CARS, CAR_KEY, STEP, TRACKS, TRACK_KEY } from './config.js';
 import { createRandom } from './random.js';
 import { createRace } from './race.js';
 import { createAudio } from './audio.js';
 import { ACTION_CONFIRM, ACTION_MUTE, ACTION_NITRO, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, titleZones } from './render.js';
 import { stageShot } from './shots.js';
 
 const MAX_FRAME = 0.25;
@@ -17,22 +17,30 @@ const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
 const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+// ?track=0|1|2 or an id (ember|monsoon|cinder) picks the circuit for shots and play.
+const trackParam = params.get('track') ?? '';
+const trackFromParam = (() => {
+  const n = Number.parseInt(trackParam, 10);
+  if (Number.isInteger(n)) return n;
+  const byId = TRACKS.findIndex((t) => t.id === trackParam);
+  return byId >= 0 ? byId : 0;
+})();
 
 const canvas = document.getElementById('game');
 const status = document.getElementById('status');
 const audio = createAudio();
 
-function readBest() {
+function readBest(trackIndex) {
   try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
+    return Number.parseInt(window.localStorage.getItem(`${BEST_KEY}-${TRACKS[trackIndex].id}`) ?? '0', 10) || 0;
   } catch {
     return 0;
   }
 }
 
-function saveBest(value) {
+function saveBest(trackIndex, value) {
   try {
-    window.localStorage.setItem(BEST_KEY, String(value));
+    window.localStorage.setItem(`${BEST_KEY}-${TRACKS[trackIndex].id}`, String(value));
   } catch {
     // Storage can be off (private windows): the best time then lasts this visit only.
   }
@@ -55,15 +63,36 @@ function saveCar(value) {
   }
 }
 
+function readTrack() {
+  try {
+    const v = Number.parseInt(window.localStorage.getItem(TRACK_KEY) ?? '0', 10);
+    return Number.isInteger(v) && v >= 0 && v < TRACKS.length ? v : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveTrack(value) {
+  try {
+    window.localStorage.setItem(TRACK_KEY, String(value));
+  } catch {
+    // Ignore.
+  }
+}
+
 function runShot() {
-  const race = createRace(createRandom(seed), readCar());
+  const trackIndex = shot ? trackFromParam : readTrack();
+  // ?car=0..5 stages a different car for the screenshot; otherwise the saved pick.
+  const carParam = Number.parseInt(params.get('car') ?? '', 10);
+  const shotCar = Number.isInteger(carParam) && carParam >= 0 && carParam < CARS.length ? carParam : readCar();
+  const race = createRace(createRandom(seed), shotCar, trackIndex);
   const scene = stageShot(shot, race);
   const renderer = createRenderer(canvas);
   window.__raceState = () => race.state;
   window.__screen = () => scene.screen;
   let painted = 0;
   function paint() {
-    renderer.draw(race.state, scene.screen, readCar(), scene.best || readBest());
+    renderer.draw(race.state, scene.screen, shotCar, scene.best || readBest(trackIndex), trackIndex);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -76,8 +105,9 @@ function runGame() {
   const renderer = createRenderer(canvas);
   let screen = SCREEN_TITLE;
   let carIndex = readCar();
-  let bestEverMs = readBest();
-  let race = createRace(createRandom(seed), carIndex);
+  let trackIndex = readTrack();
+  let bestEverMs = readBest(trackIndex);
+  let race = createRace(createRandom(seed), carIndex, trackIndex);
   race.state.bestEverMs = bestEverMs;
   let accumulator = 0;
   let last = performance.now();
@@ -87,14 +117,20 @@ function runGame() {
     status.textContent = message;
   }
 
+  function rebuildTitleRace() {
+    race = createRace(createRandom(seed), carIndex, trackIndex);
+    bestEverMs = readBest(trackIndex);
+    race.state.bestEverMs = bestEverMs;
+  }
+
   function startRace() {
-    race = createRace(createRandom(Math.floor(Math.random() * 4294967296)), carIndex);
+    race = createRace(createRandom(Math.floor(Math.random() * 4294967296)), carIndex, trackIndex);
     race.state.bestEverMs = bestEverMs;
     screen = SCREEN_PLAY;
     lastCountSecond = 4;
     audio.resume();
     audio.startMusic();
-    announce(`Racing. ${race.state.player.spec.name}. 3 laps.`);
+    announce(`Racing ${TRACKS[trackIndex].name}. ${race.state.player.spec.name}. 3 laps.`);
   }
 
   function finishRace() {
@@ -102,7 +138,7 @@ function runGame() {
     const results = race.state.results;
     if (results && results.isBestEver) {
       bestEverMs = results.totalMs;
-      saveBest(bestEverMs);
+      saveBest(trackIndex, bestEverMs);
     }
     audio.stopMusic();
     audio.fanfare();
@@ -110,23 +146,19 @@ function runGame() {
   }
 
   function clickZones() {
-    // Title screen: three car cards and the START button, in FIELD coordinates (1280x720).
+    // Title screen zones in FIELD coordinates (1280x720), from render.js.
     const w = window.innerWidth;
     const h = window.innerHeight;
     const scale = Math.min(w / 1280, h / 720);
     const ox = (w - 1280 * scale) / 2;
     const oy = (h - 720 * scale) / 2;
-    return {
-      scale, ox, oy,
-      cards: [0, 1, 2].map((i) => ({
-        x: ox + (640 - 300 + i * 205) * scale,
-        y: oy + 278 * scale,
-        w: 190 * scale,
-        h: 120 * scale,
-        index: i,
-      })),
-      start: { x: ox + 530 * scale, y: oy + 462 * scale, w: 220 * scale, h: 52 * scale },
-    };
+    const zones = titleZones();
+    const map = (z) => ({ x: ox + z.x * scale, y: oy + z.y * scale, w: z.w * scale, h: z.h * scale, index: z.index });
+    return { circuits: zones.circuits.map(map), cars: zones.cars.map(map), start: map(zones.start) };
+  }
+
+  function hit(zone, click) {
+    return click.x >= zone.x && click.x <= zone.x + zone.w && click.y >= zone.y && click.y <= zone.y + zone.h;
   }
 
   function handleClick() {
@@ -135,17 +167,23 @@ function runGame() {
     audio.resume();
     if (screen === SCREEN_TITLE) {
       const zones = clickZones();
-      for (const card of zones.cards) {
-        if (click.x >= card.x && click.x <= card.x + card.w && click.y >= card.y && click.y <= card.y + card.h) {
-          carIndex = card.index;
-          saveCar(carIndex);
-          race = createRace(createRandom(seed), carIndex);
-          race.state.bestEverMs = bestEverMs;
+      for (const z of zones.circuits) {
+        if (hit(z, click)) {
+          trackIndex = z.index;
+          saveTrack(trackIndex);
+          rebuildTitleRace();
           return;
         }
       }
-      const s = zones.start;
-      if (click.x >= s.x && click.x <= s.x + s.w && click.y >= s.y && click.y <= s.y + s.h) startRace();
+      for (const card of zones.cars) {
+        if (hit(card, click)) {
+          carIndex = card.index;
+          saveCar(carIndex);
+          rebuildTitleRace();
+          return;
+        }
+      }
+      if (hit(zones.start, click)) startRace();
     } else if (screen === SCREEN_OVER) {
       startRace();
     }
@@ -156,6 +194,13 @@ function runGame() {
     if (actions & ACTION_MUTE) {
       const muted = audio.toggleMute();
       announce(muted ? 'Muted.' : 'Sound on.');
+    }
+    // Number keys 1–3 pick a circuit on the title screen.
+    const num = input.takeNumber();
+    if (screen === SCREEN_TITLE && num >= 1 && num <= TRACKS.length) {
+      trackIndex = num - 1;
+      saveTrack(trackIndex);
+      rebuildTitleRace();
     }
     if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startRace();
     else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
@@ -181,6 +226,10 @@ function runGame() {
     if (s.audioBoost) {
       s.audioBoost = false;
       audio.boost();
+    }
+    if (s.audioDraft) {
+      s.audioDraft = false;
+      audio.slipstream();
     }
     if (s.audioPickup) {
       s.audioPickup = false;
@@ -225,7 +274,7 @@ function runGame() {
     } else {
       accumulator = 0;
     }
-    renderer.draw(race.state, screen, carIndex, bestEverMs);
+    renderer.draw(race.state, screen, carIndex, bestEverMs, trackIndex);
   }
 
   document.addEventListener('visibilitychange', () => {
@@ -239,7 +288,7 @@ function runGame() {
   window.__raceState = () => race.state;
   window.__screen = () => screen;
 
-  announce('Ember Ridge Grand Prix. Pick a car, press Space or click Start.');
+  announce('Grand Prix. Pick a circuit and a car, press Space or click Start.');
   requestAnimationFrame(frame);
 }
 

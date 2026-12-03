@@ -11,6 +11,8 @@ export function createCar(spec, x, y, angle) {
     offTrack: false,
     drifting: false,
     boostTimer: 0,
+    draftTimer: 0,
+    drafting: false,
     nitro: 1,
     lap: 1,
     progress: 0,
@@ -22,6 +24,11 @@ export function createCar(spec, x, y, angle) {
     bestLapMs: 0,
     checkpoint: false,
     skid: 0,
+    // Sector splits (player only, filled by race.js): S1/S2/S3 of the current lap.
+    sectorIndex: 0,
+    sectorStartMs: 0,
+    sectorTimes: [0, 0, 0],
+    sectorBest: [0, 0, 0],
   };
 }
 
@@ -48,9 +55,13 @@ export function stepCar(car, drive, trackInfo, dt) {
 
   car.offTrack = trackInfo.dist > TRACK_HALF_WIDTH;
   const surfaceGrip = car.offTrack ? 1.6 : spec.grip;
+  // Slipstream: tucked in behind another car, the air lets go — +10% top speed.
+  if (car.draftTimer > 0) car.draftTimer -= dt;
+  car.drafting = car.draftTimer > 0;
+  const draftBoost = car.drafting ? 1.10 : 1;
   const topSpeed = car.offTrack
     ? spec.topSpeed * 0.55
-    : spec.topSpeed * (car.boostTimer > 0 ? 1.35 : 1);
+    : spec.topSpeed * (car.boostTimer > 0 ? 1.35 : 1) * draftBoost;
   if (car.boostTimer > 0) car.boostTimer -= dt;
 
   // Steering: less bite at very low speed, fades near top speed so the car stays stable.

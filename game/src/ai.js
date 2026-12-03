@@ -23,11 +23,13 @@ export function createAiDriver(rival, laneOffset) {
       const cornerSpeed = 470 - Math.min(300, bend * 60000);
       const base = me.spec.topSpeed * rival.skill;
       targetSpeed = Math.min(base, cornerSpeed);
-      // Rubber-band: a rival far behind the player gains a little, one far ahead eases off.
-      const gap = player.progress - me.progress + (player.lap - me.lap);
+      // Rubber-band: the field stays close for a whole race. The gap is measured in
+      // whole laps of progress, and the pull scales with it — a rival a tenth of a lap
+      // behind the player gains ~6%, one a tenth ahead eases off ~6%, capped either way.
+      const gap = (player.lap - me.lap) + (player.progress - me.progress);
       if (!player.finished && !me.finished) {
-        if (gap > 0.06) targetSpeed *= 1.07;
-        else if (gap < -0.12) targetSpeed *= 0.96;
+        const band = Math.max(0.93, Math.min(1.13, 1 + gap * 0.6));
+        targetSpeed *= band;
       }
       if (me.offTrack) targetSpeed *= 0.7;
       const throttle = me.speed < targetSpeed ? 1 : (Math.abs(turn) > 0.9 && me.speed > 260 ? -1 : 0);
