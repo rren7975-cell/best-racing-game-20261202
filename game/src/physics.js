@@ -55,10 +55,11 @@ export function stepCar(car, drive, trackInfo, dt) {
 
   car.offTrack = trackInfo.dist > TRACK_HALF_WIDTH;
   const surfaceGrip = car.offTrack ? 1.6 : spec.grip;
-  // Slipstream: tucked in behind another car, the air lets go — +10% top speed.
+  // Slipstream: tucked in behind another car, the air lets go — +10% top speed
+  // (+15% with the Slipstream Kit upgrade, carried on the car's spec).
   if (car.draftTimer > 0) car.draftTimer -= dt;
   car.drafting = car.draftTimer > 0;
-  const draftBoost = car.drafting ? 1.10 : 1;
+  const draftBoost = car.drafting ? (car.spec.draftBonus ?? 1.10) : 1;
   const topSpeed = car.offTrack
     ? spec.topSpeed * 0.55
     : spec.topSpeed * (car.boostTimer > 0 ? 1.35 : 1) * draftBoost;
@@ -67,7 +68,7 @@ export function stepCar(car, drive, trackInfo, dt) {
   // Steering: less bite at very low speed, fades near top speed so the car stays stable.
   const speedFactor = Math.min(1, Math.abs(forwardSpeed) / 140);
   const steerAuthority = spec.steer * speedFactor * (1 - 0.25 * Math.min(1, Math.abs(forwardSpeed) / spec.topSpeed));
-  const gripNow = drive.handbrake ? surfaceGrip * 0.35 : surfaceGrip;
+  const gripNow = drive.handbrake ? surfaceGrip * (spec.driftGrip ?? 0.35) : surfaceGrip;
   car.angle += drive.steer * steerAuthority * dt * Math.sign(forwardSpeed || 1);
 
   // Engine and brakes along the heading.
@@ -78,9 +79,12 @@ export function stepCar(car, drive, trackInfo, dt) {
   if (car.offTrack) accel -= Math.sign(forwardSpeed) * 120;
   const newForward = forwardSpeed + accel * dt;
 
-  // Lateral slide decays with grip; the handbrake lets the tail hang out.
-  const newLateral = lateralSpeed * Math.exp(-gripNow * dt);
-  car.drifting = drive.handbrake && Math.abs(forwardSpeed) > 120 && Math.abs(newLateral) > 30;
+  // Lateral slide decays with grip; steering injects slip the grip must bleed off.
+  // Turning swings the nose ahead of the velocity, so the tail steps out — a little
+  // at full grip, a lot with the handbrake down (grip cut), which is what a drift is.
+  const steerSlip = drive.steer * Math.abs(forwardSpeed) * 0.25 * dt;
+  const newLateral = lateralSpeed * Math.exp(-gripNow * dt) - steerSlip;
+  car.drifting = drive.handbrake && Math.abs(forwardSpeed) > 120 && Math.abs(newLateral) > 18;
   car.skid = car.drifting ? 1 : Math.max(0, car.skid - dt * 3);
 
   const fx = Math.cos(car.angle);

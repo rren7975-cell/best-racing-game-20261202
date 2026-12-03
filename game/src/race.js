@@ -21,32 +21,50 @@ export function formatMs(ms) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(r).padStart(3, '0')}`;
 }
 
-export function createRace(random, carIndex, trackId = 0) {
+export function createRace(random, carIndex, trackId = 0, options = {}) {
+  const mode = options.mode === 'time' || options.mode === 'cup' ? options.mode : 'race';
+  const solo = mode === 'time';
   const trackDef = TRACKS[((trackId % TRACKS.length) + TRACKS.length) % TRACKS.length];
   const track = createTrack(trackDef.points);
   const start = track.pointAt(0);
   const cars = [];
   const drivers = [];
   const specs = [];
-  for (let i = 0; i < RIVALS.length; i += 1) {
-    const r = RIVALS[i];
-    specs.push({ topSpeed: 415 + r.skill * 45, accel: 285, grip: 3.3, steer: 2.9, colour: r.colour, dark: r.dark, name: r.name, shape: r.shape });
+  if (!solo) {
+    for (let i = 0; i < RIVALS.length; i += 1) {
+      const r = RIVALS[i];
+      specs.push({ topSpeed: 415 + r.skill * 45, accel: 285, grip: 3.3, steer: 2.9, colour: r.colour, dark: r.dark, name: r.name, shape: r.shape });
+    }
   }
-  // Grid: rivals ahead in two columns, player last on the grid (slot 5).
+  // Grid: rivals ahead in two columns, player last on the grid (back row).
   const grid = [];
-  for (let row = 0; row < 3; row += 1) {
+  for (let row = 0; row < 4; row += 1) {
     grid.push({ back: 26 + row * 34, side: -24 });
     grid.push({ back: 26 + row * 34, side: 24 });
   }
-  const playerSpec = CARS[carIndex % CARS.length];
+  const baseSpec = CARS[carIndex % CARS.length];
+  // Garage upgrades and the painted livery reshape the player's car before the race.
+  const mult = options.multipliers || { top: 1, accel: 1, grip: 1, nitro: 0, draft: 1.10, driftGrip: 0.35, credits: 0 };
+  const playerSpec = {
+    ...baseSpec,
+    topSpeed: baseSpec.topSpeed * mult.top,
+    accel: baseSpec.accel * mult.accel,
+    grip: baseSpec.grip * mult.grip,
+    draftBonus: mult.draft,
+    driftGrip: mult.driftGrip,
+    colour: options.livery ? options.livery.colour : baseSpec.colour,
+    dark: options.livery ? options.livery.dark : baseSpec.dark,
+  };
   const allSpecs = [playerSpec, ...specs];
-  const slots = [5, 0, 1, 2, 3, 4];
+  const slots = [7, 0, 1, 2, 3, 4, 5, 6];
   for (let i = 0; i < allSpecs.length; i += 1) {
     const slot = grid[slots[i]];
     const bx = start.x - Math.cos(start.heading) * slot.back + Math.cos(start.heading + Math.PI / 2) * slot.side;
     const by = start.y - Math.sin(start.heading) * slot.back + Math.sin(start.heading + Math.PI / 2) * slot.side;
     cars.push(createCar(allSpecs[i], bx, by, start.heading));
   }
+  // The player's nitro starts with the Big Nitro Tank's extra pip, when owned.
+  cars[0].nitro = 1 + (mult.nitro || 0);
   for (let i = 1; i < cars.length; i += 1) {
     drivers.push(createAiDriver(RIVALS[i - 1], (i % 2 === 0 ? -1 : 1) * (14 + random() * 22)));
   }
@@ -69,8 +87,9 @@ export function createRace(random, carIndex, trackId = 0) {
     elapsedMs: 0,
     countdownMs: COUNTDOWN_MS,
     phase: 'countdown',
+    mode,
     player: cars[0],
-    positions: [1, 2, 3, 4, 5, 6],
+    positions: cars.map((_, i) => i + 1),
     tower: [],
     raceOver: false,
     results: null,
@@ -82,6 +101,9 @@ export function createRace(random, carIndex, trackId = 0) {
     ghost: null,
     ghostSamples: [],
     draftSteps: 0,
+    driftMs: 0,
+    maxKmh: 0,
+    nitroMax: 3 + (mult.nitro || 0),
     stepCount: 0,
   };
   for (const car of cars) {
@@ -254,6 +276,9 @@ export function createRace(random, carIndex, trackId = 0) {
     updateDraft(player);
     const near = track.nearest(player.x, player.y, player.trackIndex);
     stepCar(player, drive, near, dt);
+    // Achievement stats: how long the player drifted, and the fastest speed seen.
+    if (player.drifting) state.driftMs += dt * 1000;
+    state.maxKmh = Math.max(state.maxKmh, Math.round(player.speed * 0.55));
     carExhaust(player, drive);
     if (player.drifting) addSkid(player);
     const crossed = lapCheck(player, state.elapsedMs);
@@ -280,7 +305,7 @@ export function createRace(random, carIndex, trackId = 0) {
       const dy = player.y - pk.y;
       if (dx * dx + dy * dy < 34 * 34) {
         pk.taken = true;
-        player.nitro = Math.min(3, player.nitro + 1);
+        player.nitro = Math.min(state.nitroMax, player.nitro + 1);
         state.audioPickup = true;
       }
     }
@@ -349,6 +374,12 @@ export function createRace(random, carIndex, trackId = 0) {
         bestLapMs: state.player.bestLapMs,
         sectorBest: state.player.sectorBest.slice(),
         isBestEver: state.bestEverMs === 0 || total < state.bestEverMs,
+        // Achievement stats for this race, read by main.js after the flag.
+        draftSeconds: state.draftSteps / 60,
+        driftSeconds: state.driftMs / 1000,
+        maxKmh: state.maxKmh,
+        trackId: trackDef.id,
+        mode: state.mode,
       };
       if (state.results.isBestEver) state.bestEverMs = total;
     }

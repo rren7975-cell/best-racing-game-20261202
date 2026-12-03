@@ -11,6 +11,7 @@ export function createInput(canvas) {
   const keys = new Set();
   let actions = 0;
   let numberKey = 0;
+  let letterKey = '';
   let pointer = { x: 0, y: 0, down: false };
   let clicked = null;
 
@@ -24,6 +25,7 @@ export function createInput(canvas) {
     if (e.repeat) return;
     keys.add(k);
     if (k >= '1' && k <= '9') numberKey = Number.parseInt(k, 10);
+    if (k.length === 1 && k >= 'a' && k <= 'z') letterKey = k;
     if (k === ' ' || k === 'enter') actions |= ACTION_CONFIRM;
     if (k === 'p' || k === 'escape') actions |= ACTION_PAUSE;
     if (k === 'm') actions |= ACTION_MUTE;
@@ -65,6 +67,13 @@ export function createInput(canvas) {
     return n;
   }
 
+  /** The last letter key (a–z) pressed since the last read, or ''. */
+  function takeLetter() {
+    const l = letterKey;
+    letterKey = '';
+    return l;
+  }
+
   /** -1 left, 0, 1 right from keys; pointer steering overrides when the button is held. */
   function steer() {
     if (pointer.down) {
@@ -92,5 +101,5 @@ export function createInput(canvas) {
     return f;
   }
 
-  return { takeActions, takeClick, takeNumber, steer, throttle, flags, pointer: () => pointer };
+  return { takeActions, takeClick, takeNumber, takeLetter, steer, throttle, flags, pointer: () => pointer };
 }
