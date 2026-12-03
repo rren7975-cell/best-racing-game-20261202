@@ -29,4 +29,4 @@ createServer(async (req, res) => {
     res.writeHead(404);
     res.end('not found');
   }
-}).listen(8080, () => console.log('Ember Ridge Grand Prix at http://localhost:8080'));
+}).listen(8080, () => console.log('Grand Prix — 3-Circuit Racing at http://localhost:8080'));
